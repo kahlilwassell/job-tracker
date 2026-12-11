@@ -1,0 +1,85 @@
+# Deploys the API and web app to the dev environment.
+#
+# Manual-only for now: nothing can deploy until the AWS bootstrap is applied and a sign-in
+# provider exists. Once that is done, add `push: { branches: [main] }` under `on:` so every
+# merge to main deploys to dev.
+#
+# One-time setup (see README "Deploying to AWS"):
+#   - Repo variables: AWS_DEPLOY_ROLE_ARN, AWS_REGION, ECR_REPOSITORY_URL
+#   - SSM SecureString parameter /job-tracker/dev/database-url
+#   - Fill in the bucket name in infra/envs/dev/backend.tf
+name: Deploy (dev)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  id-token: write # Lets the job request a GitHub OIDC token to assume the AWS role.
+  contents: read
+
+concurrency:
+  group: deploy-dev
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: dev
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      ECR_REPOSITORY_URL: ${{ vars.ECR_REPOSITORY_URL }}
+      IMAGE_TAG: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: aws-actions/configure-aws-credentials@v5
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build and push API image
+        run: |
+          docker build --provenance=false -t "$ECR_REPOSITORY_URL:$IMAGE_TAG" api
+          docker push "$ECR_REPOSITORY_URL:$IMAGE_TAG"
+
+      - uses: astral-sh/setup-uv@v6
+      - name: Run database migrations
+        working-directory: api
+        run: |
+          export DATABASE_URL="$(aws ssm get-parameter --with-decryption \
+            --name /job-tracker/dev/database-url --query Parameter.Value --output text)"
+          echo "::add-mask::$DATABASE_URL"
+          export ENVIRONMENT=dev AUTH_MODE=jwt
+          uv sync --locked --no-dev
+          uv run --no-dev alembic upgrade head
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_wrapper: false
+      - name: Terraform apply
+        working-directory: infra/envs/dev
+        run: |
+          terraform init -input=false
+          terraform apply -input=false -auto-approve \
+            -var "image_tag=$IMAGE_TAG" -var "ecr_repository_url=$ECR_REPOSITORY_URL"
+          echo "WEB_BUCKET=$(terraform output -raw web_bucket)" >> "$GITHUB_ENV"
+          echo "DISTRIBUTION_ID=$(terraform output -raw cloudfront_distribution_id)" >> "$GITHUB_ENV"
+          echo "WEB_URL=$(terraform output -raw web_url)" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Build and upload web app
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+          aws s3 sync dist "s3://$WEB_BUCKET" --delete
+          aws cloudfront create-invalidation --distribution-id "$DISTRIBUTION_ID" --paths '/index.html'
+
+      - name: Smoke test
+        run: curl --fail --retry 5 --retry-delay 5 "$WEB_URL/api/health"
