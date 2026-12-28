@@ -1,4 +1,6 @@
-import createClient from 'openapi-fetch'
+import type { UserManager } from 'oidc-client-ts'
+import createClient, { type Middleware } from 'openapi-fetch'
+import { userManager } from '../auth'
 import type { components, paths } from './schema'
 
 export type Application = components['schemas']['ApplicationRead']
@@ -13,5 +15,18 @@ export const api = createClient<paths>({
   fetch: (request) => globalThis.fetch(request),
 })
 
-// Auth seam: once a sign-in provider is chosen, attach its access token here, e.g.
-// api.use({ onRequest: ({ request }) => { request.headers.set('Authorization', `Bearer ${token}`) } })
+/** Send the signed-in user's access token, and sign out locally if the API rejects it. */
+export function authMiddleware(users: Pick<UserManager, 'getUser' | 'removeUser'>): Middleware {
+  return {
+    async onRequest({ request }) {
+      const user = await users.getUser()
+      if (user) request.headers.set('Authorization', `Bearer ${user.access_token}`)
+      return request
+    },
+    async onResponse({ response }) {
+      if (response.status === 401) await users.removeUser()
+    },
+  }
+}
+
+if (userManager) api.use(authMiddleware(userManager))

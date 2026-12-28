@@ -17,7 +17,7 @@ class Environment(StrEnum):
 class AuthMode(StrEnum):
     # Every request is treated as one fixed local user. Never allowed in deployed envs.
     DEV = "dev"
-    # Validate an OIDC access token. Provider not chosen yet: see app/auth.py.
+    # Validate an access token from the OIDC provider set by OIDC_ISSUER. See app/auth.py.
     JWT = "jwt"
 
 
@@ -27,6 +27,9 @@ class Settings(BaseSettings):
     environment: Environment = Environment.LOCAL
     database_url: str = "postgresql+psycopg://jobtracker:jobtracker@localhost:5432/jobtracker"
     auth_mode: AuthMode = AuthMode.DEV
+    # Required when AUTH_MODE=jwt. The issuer must match the token's "iss" claim exactly.
+    oidc_issuer: str = ""
+    oidc_client_id: str = ""
     # Comma-separated list of browser origins allowed to call the API.
     cors_origins: str = "http://localhost:5173"
 
@@ -49,6 +52,12 @@ class Settings(BaseSettings):
                 "AUTH_MODE=dev is only allowed when ENVIRONMENT is local or test. "
                 "A deployed API must validate real tokens."
             )
+        return self
+
+    @model_validator(mode="after")
+    def _jwt_auth_needs_a_provider(self) -> "Settings":
+        if self.auth_mode is AuthMode.JWT and not (self.oidc_issuer and self.oidc_client_id):
+            raise ValueError("AUTH_MODE=jwt requires OIDC_ISSUER and OIDC_CLIENT_ID.")
         return self
 
     @property

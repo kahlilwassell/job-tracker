@@ -20,16 +20,6 @@ def test_database_url_always_uses_psycopg(scheme: str) -> None:
     assert settings.database_url == "postgresql+psycopg://u:p@db.example/app?sslmode=require"
 
 
-def test_jwt_mode_requires_bearer_token(monkeypatch: pytest.MonkeyPatch) -> None:
-    from fastapi.testclient import TestClient
-
-    from app.config import get_settings
-    from app.main import create_app
-
-    app = create_app()
-    app.dependency_overrides[get_settings] = lambda: Settings(
-        environment=Environment.PROD, auth_mode=AuthMode.JWT
-    )
-    with TestClient(app) as c:
-        assert c.get("/applications").status_code == 401
-        assert c.get("/applications", headers={"Authorization": "Bearer x"}).status_code == 501
+def test_jwt_mode_refuses_to_start_without_a_provider() -> None:
+    with pytest.raises(ValidationError, match="OIDC_ISSUER"):
+        Settings(environment=Environment.PROD, auth_mode=AuthMode.JWT)
