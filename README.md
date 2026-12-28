@@ -90,42 +90,57 @@ matches the API becomes a TypeScript error. CI fails if you forget to regenerate
 
 ## Authentication
 
-Not chosen yet. All data access goes through one FastAPI dependency,
-`get_current_user` in `api/app/auth.py`, and every repository function takes the user, so
-rows are always scoped to their owner.
+The web app signs in with standard OpenID Connect (authorization code + PKCE) and sends the
+access token with every API call. The API verifies the token in `get_current_user`
+(`api/app/auth.py`): signature against the provider's published keys, issuer, expiry, and that
+it was issued to this app. Every repository function takes the user, so rows are always scoped
+to their owner.
 
-- `AUTH_MODE=dev` (local default): every request is a fixed "dev" user.
-- `AUTH_MODE=jwt` (deployed default): requires a bearer token. Token validation is a TODO,
-  so data endpoints answer 401/501 until a provider is wired in.
-- The app refuses to start with `AUTH_MODE=dev` when `ENVIRONMENT` is `dev` or `prod`, and a
-  test guards that rule. A deployed API can never be accidentally open.
+- `AUTH_MODE=dev` (local default): every request is a fixed "dev" user, and the web app skips
+  sign-in while `VITE_OIDC_AUTHORITY` and `VITE_OIDC_CLIENT_ID` are unset.
+- `AUTH_MODE=jwt` (deployed default): needs `OIDC_ISSUER` and `OIDC_CLIENT_ID`, and the app
+  refuses to start without them.
+- The app also refuses to start with `AUTH_MODE=dev` when `ENVIRONMENT` is `dev` or `prod`, so
+  a deployed API can never be accidentally open.
+
+**The provider itself is not chosen yet**, so nothing sets those values in AWS. Any account the
+provider lets in gets its own empty tracker, so sign-up must be closed there.
 
 ## Deploying to AWS
 
-Nothing here has been applied. These are the one-time steps when you are ready.
+Nothing here has been applied, and the first deploy needs a sign-in provider (see above).
+These are the one-time steps. Everything regional lives in `us-east-2`, the only region this
+AWS project can create resources in. On your Mac you need the AWS CLI and
+[Terraform](https://developer.hashicorp.com/terraform/install) 1.10 or newer.
 
-1. **Bootstrap the account** (with your own admin credentials, from your machine):
+1. **Bootstrap the AWS project** from your machine:
    ```bash
+   export AWS_PROFILE=job-tracker
+   aws sts get-caller-identity   # check that you are signed in
    cd infra/bootstrap
    terraform init && terraform apply
    ```
    This creates the Terraform state bucket, the ECR repository, and an IAM role that GitHub
    Actions can assume with OIDC (no long-lived AWS keys anywhere). Keep its local
    `terraform.tfstate` file safe.
-2. **Point the dev environment at the state bucket:** replace `ACCOUNT_ID` in
-   `infra/envs/dev/backend.tf` with your account ID.
-3. **Create the database** on a serverless Postgres free tier (for example Neon) and store its
-   connection string, using the `postgresql+psycopg://` scheme:
+2. **Create the database** on [Neon](https://neon.com) in AWS US East 2 (Ohio). Copy the
+   *direct* connection string (turn connection pooling off, because migrations need a direct
+   connection), then store it straight from the clipboard so it stays out of your shell history:
    ```bash
-   aws ssm put-parameter --type SecureString \
-     --name /job-tracker/dev/database-url --value 'postgresql+psycopg://...'
+   aws ssm put-parameter --region us-east-2 --type SecureString \
+     --name /job-tracker/dev/database-url --value "$(pbpaste)"
    ```
-4. **Configure GitHub:** create a `dev` environment and add repository variables
-   `AWS_DEPLOY_ROLE_ARN`, `ECR_REPOSITORY_URL` (both from the bootstrap outputs) and
-   `AWS_REGION` (`us-east-1`).
-5. **Deploy:** run the *Deploy (dev)* workflow from the Actions tab. It builds and pushes the
+3. **Configure GitHub:** under Settings > Secrets and variables > Actions > Variables, add
+   these from `terraform output`. They are identifiers, not secrets.
+
+   | Variable | Bootstrap output |
+   | --- | --- |
+   | `AWS_DEPLOY_ROLE_ARN` | `github_deploy_role_arn` |
+   | `ECR_REPOSITORY_URL` | `ecr_repository_url` |
+   | `TF_STATE_BUCKET` | `state_bucket` |
+4. **Deploy:** run the *Deploy (dev)* workflow from the Actions tab. It builds and pushes the
    API image, runs migrations, applies Terraform, uploads the web build and smoke-tests
-   `/api/health`.
+   `/api/health`. If a run fails partway, fix the cause and run it again.
 
 Expected idle cost is a few cents a month (ECR storage, S3, Route 53 if you add a domain).
 Lambda, API Gateway and CloudFront stay inside their free tiers at single-user traffic.
