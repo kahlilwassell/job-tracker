@@ -14,6 +14,12 @@ def test_dev_auth_is_allowed_locally() -> None:
     assert Settings(environment=Environment.LOCAL, auth_mode=AuthMode.DEV)
 
 
+@pytest.mark.parametrize("scheme", ["postgresql", "postgres", "postgresql+psycopg"])
+def test_database_url_always_uses_psycopg(scheme: str) -> None:
+    settings = Settings(database_url=f"{scheme}://u:p@db.example/app?sslmode=require")
+    assert settings.database_url == "postgresql+psycopg://u:p@db.example/app?sslmode=require"
+
+
 def test_jwt_mode_requires_bearer_token(monkeypatch: pytest.MonkeyPatch) -> None:
     from fastapi.testclient import TestClient
 

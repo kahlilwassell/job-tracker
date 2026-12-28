@@ -7,11 +7,14 @@ variable "project" {
 variable "region" {
   description = "AWS region for all resources."
   type        = string
-  default     = "us-east-1"
+  default     = "us-east-2"
 }
 
-variable "github_repo" {
-  description = "GitHub repository allowed to deploy, as owner/name."
+# GitHub puts these numeric IDs in the OIDC token of every repo created after 2026-07-15, so a
+# deleted-and-recreated repo or account with the same name cannot assume the deploy role.
+# Look them up with: gh api repos/OWNER/REPO --jq '.owner.id, .id'
+variable "github_repo_subject" {
+  description = "GitHub repository allowed to deploy, as owner@owner_id/name@repo_id."
   type        = string
-  default     = "kahlilwassell/job-tracker"
+  default     = "kahlilwassell@35639086/job-tracker@1493292526"
 }
